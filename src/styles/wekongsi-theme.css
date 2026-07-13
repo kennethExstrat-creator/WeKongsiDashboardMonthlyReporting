@@ -1,0 +1,377 @@
+/* =====================================================================
+   WeKongsi design tokens
+   Matched to the B2C member portal: light, airy, soft gradients, generous
+   radii, mint-tinted active states. Data-dense where it needs to be.
+
+   CONTRAST RULES THAT ARE NOT NEGOTIABLE (all computed, not eyeballed)
+   -------------------------------------------------------------------
+   The portal's green (#0F9E6E) is only 3.42:1 on white. That is fine for a
+   CHART MARK (needs 3:1) and fails for BUTTON TEXT or body copy (needs 4.5:1).
+   So the two jobs get two different greens:
+
+     #0F9E6E  brand green   -> chart series 1, icons, decorative fills   (3.42:1)
+     #0B7C56  action green  -> buttons, links, headings, anything with   (5.21:1)
+                               white text on it or set as small text
+     #02CCAC  bright teal   -> DARK MODE only (9.11:1 on ink). Never on white:
+                               it is 2.05:1 and illegible.
+
+   Gradients live on DECORATIVE surfaces (page wash, hero panels, icon tiles,
+   area fills). A gradient behind small text must run deep-to-deeper
+   (#0B7C56 -> #08553C, both >= 5.2:1) so the worst point still passes.
+   ===================================================================== */
+
+:root {
+  /* ---- brand ramp: the logo's teal→green gradient, extended ---- */
+  --wk-brand-50:  #E9FAF3;
+  --wk-brand-100: #C9F3E4;
+  --wk-brand-200: #9AE8CE;
+  --wk-brand-300: #4ACBA5;
+  --wk-brand-400: #22B389;
+  --wk-brand-500: #0F9E6E;   /* BRAND — charts, icons, decoration. 3.42:1 */
+  --wk-brand-600: #0B7C56;   /* ACTION — buttons, links, headings. 5.21:1 */
+  --wk-brand-700: #096544;
+  --wk-brand-800: #08553C;
+  --wk-brand-900: #063D2B;
+
+  /* the logo's own teal, kept for the mark and gradient endpoints */
+  --wk-teal:      #02CCAC;
+  --wk-teal-deep: #068179;
+
+  /* ---- ink ramp (navy, from the wordmark) ---- */
+  --wk-ink-50:   #F6F8FA;
+  --wk-ink-100:  #ECEFF4;
+  --wk-ink-200:  #DCE1EA;
+  --wk-ink-300:  #B4BCCB;
+  --wk-ink-400:  #8792A6;
+  --wk-ink-500:  #64708A;
+  --wk-ink-600:  #45516B;
+  --wk-ink-700:  #2B3652;
+  --wk-ink-800:  #182240;
+  --wk-ink-900:  #0B102B;   /* brand ink */
+
+  /* ---- semantic ---- */
+  --wk-success:  #0B7C56;   /* the brand green IS success here — same meaning */
+  --wk-warning:  #B45309;
+  --wk-danger:   #BE123C;
+  --wk-info:     #2A78D6;
+
+  /* filled danger button needs its own pair — see the dark block */
+  --wk-danger-bg: #BE123C;
+  --wk-danger-fg: #FFFFFF;
+
+  /* ---- light theme ---- */
+  --wk-bg:            #F7FAF9;   /* the page, very faintly green */
+  --wk-surface:       #FFFFFF;   /* cards — and the CHART SURFACE the palette was validated against */
+  --wk-surface-alt:   #F2F6F5;
+  --wk-surface-sunk:  #EDF2F1;
+  --wk-border:        #E5EAF0;
+  --wk-border-soft:   #EFF3F7;
+  --wk-text:          #10192E;   /* 14.9:1 on white */
+  --wk-text-muted:    #64708A;   /*  4.97:1 white · 4.73:1 wash · 4.56:1 surface-alt — the LIGHTEST legal text */
+
+  /* ⚠️ --wk-text-faint IS NOT A TEXT COLOUR. Do not use `text-faint` on anything
+     a person has to read.
+     I originally shipped it as a third text tier and four separate reviewers each
+     caught it and patched their own call site — so the bug was the TOKEN, not the
+     call sites. I searched for a passing value and there isn't one: any grey dark
+     enough to clear 4.5:1 against the page wash (#F7FAF9) and surface-alt (#F2F6F5)
+     has already arrived at --wk-text-muted. A legal "faint" tier does not exist
+     between muted and the surface.
+     So the text hierarchy is exactly TWO tiers, both legal: ink -> muted.
+     This token survives only for NON-TEXT: em-dash placeholders, disabled marks,
+     decorative rules, `placeholder:` pseudo-elements. */
+  --wk-text-faint:    #8792A6;   /* 3.14:1 — decorative only */
+
+  --wk-primary:       var(--wk-brand-600);
+  --wk-primary-hover: var(--wk-brand-700);
+  --wk-primary-fg:    #FFFFFF;
+  --wk-accent:        var(--wk-brand-500);
+  --wk-focus:         var(--wk-brand-600);
+
+  /* mint pill behind the active sidebar item — straight from the portal */
+  --wk-nav-active-bg:   #E4F5EE;
+  --wk-nav-active-fg:   var(--wk-brand-700);
+
+  /* ---- GRADIENTS ---- */
+  /* the page wash: a whisper of mint top-right, lavender bottom-left */
+  --wk-wash:
+    radial-gradient(1200px 600px at 88% -8%,  rgba(15,158,110,0.10), transparent 62%),
+    radial-gradient(900px 500px at 4% 108%,   rgba(42,120,214,0.06), transparent 60%);
+
+  /* hero / feature panel — deep enough that white text passes AA at BOTH ends */
+  --wk-grad-hero:   linear-gradient(135deg, #0B7C56 0%, #075E45 55%, #063D2B 100%);
+  /* the logo's own gradient — decoration only, never behind small text */
+  --wk-grad-brand:  linear-gradient(135deg, #02CCAC 0%, #0F9E6E 50%, #068179 100%);
+  /* soft tinted tiles (icon chips, quick actions) */
+  --wk-grad-mint:   linear-gradient(135deg, #E9FAF3 0%, #D3F2E6 100%);
+  --wk-grad-sky:    linear-gradient(135deg, #EAF2FE 0%, #DCE9FC 100%);
+  --wk-grad-lilac:  linear-gradient(135deg, #F1ECFC 0%, #E6DDF9 100%);
+  --wk-grad-amber:  linear-gradient(135deg, #FEF4E4 0%, #FBE8C9 100%);
+
+  /* ---- type ---- */
+  --wk-font: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --wk-font-mono: var(--font-jetbrains), ui-monospace, monospace;
+
+  /* ---- radii: the portal is soft. Cards 16, pills fully round. ---- */
+  --wk-radius-sm: 8px;
+  --wk-radius:    12px;
+  --wk-radius-lg: 16px;
+  --wk-radius-xl: 20px;
+  --wk-radius-pill: 999px;
+
+  /* ---- elevation: shadows so soft they read as depth, not as a border ---- */
+  --wk-shadow-1: 0 1px 2px rgba(11,16,43,0.04), 0 1px 3px rgba(11,16,43,0.03);
+  --wk-shadow-2: 0 2px 4px rgba(11,16,43,0.04), 0 6px 16px rgba(11,16,43,0.05);
+  --wk-shadow-3: 0 8px 24px rgba(11,16,43,0.08), 0 2px 6px rgba(11,16,43,0.04);
+  --wk-shadow-brand: 0 6px 18px rgba(11,124,86,0.22);
+}
+
+/* =====================================================================
+   DARK — the navy IS the surface. Every chart step below was SELECTED for
+   this surface and re-validated against it, not auto-flipped.
+   ===================================================================== */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --wk-bg:           #0B102B;
+    --wk-surface:      #141A34;   /* the dark CHART SURFACE the palette was validated against */
+    --wk-surface-alt:  #1B2340;
+    --wk-surface-sunk: #10162E;
+    --wk-border:       #2B3652;
+    --wk-border-soft:  #212B47;
+    --wk-text:         #F2F5FA;
+    --wk-text-muted:   #A3AEC4;
+    --wk-text-faint:   #7B8AA3;
+
+    --wk-primary:       #22C79A;   /* 8.64:1 on ink */
+    --wk-primary-hover: #4ACBA5;
+    --wk-primary-fg:    #06231A;   /* ink-on-bright-green, not white */
+    --wk-accent:        var(--wk-teal);
+
+    --wk-nav-active-bg: #17342A;
+    --wk-nav-active-fg: #4ACBA5;
+
+    --wk-success: #22C79A;
+    --wk-warning: #E0A93A;
+    --wk-danger:  #F07A7A;
+    --wk-info:    #5EA0F0;
+
+    --wk-danger-bg: #F07A7A;
+    --wk-danger-fg: #2A0A12;
+
+    --wk-wash:
+      radial-gradient(1200px 600px at 88% -8%, rgba(34,199,154,0.10), transparent 62%),
+      radial-gradient(900px 500px at 4% 108%,  rgba(94,160,240,0.07), transparent 60%);
+
+    --wk-grad-hero:  linear-gradient(135deg, #0E7C5B 0%, #0A5C45 55%, #073D2E 100%);
+    --wk-grad-mint:  linear-gradient(135deg, #17342A 0%, #10281F 100%);
+    --wk-grad-sky:   linear-gradient(135deg, #16233F 0%, #101B33 100%);
+    --wk-grad-lilac: linear-gradient(135deg, #241E3D 0%, #1B1730 100%);
+    --wk-grad-amber: linear-gradient(135deg, #33280F 0%, #261D0A 100%);
+
+    --wk-shadow-1: 0 1px 2px rgba(0,0,0,0.30);
+    --wk-shadow-2: 0 2px 6px rgba(0,0,0,0.32), 0 8px 20px rgba(0,0,0,0.24);
+    --wk-shadow-3: 0 10px 30px rgba(0,0,0,0.42);
+    --wk-shadow-brand: 0 6px 18px rgba(34,199,154,0.18);
+  }
+}
+
+/* explicit toggle wins over the media query, in both directions */
+:root[data-theme='dark'] {
+  --wk-bg:           #0B102B;
+  --wk-surface:      #141A34;
+  --wk-surface-alt:  #1B2340;
+  --wk-surface-sunk: #10162E;
+  --wk-border:       #2B3652;
+  --wk-border-soft:  #212B47;
+  --wk-text:         #F2F5FA;
+  --wk-text-muted:   #A3AEC4;
+  --wk-text-faint:   #7B8AA3;
+
+  --wk-primary:       #22C79A;
+  --wk-primary-hover: #4ACBA5;
+  --wk-primary-fg:    #06231A;
+  --wk-accent:        var(--wk-teal);
+
+  --wk-nav-active-bg: #17342A;
+  --wk-nav-active-fg: #4ACBA5;
+
+  --wk-success: #22C79A;
+  --wk-warning: #E0A93A;
+  --wk-danger:  #F07A7A;
+  --wk-info:    #5EA0F0;
+  --wk-danger-bg: #F07A7A;
+  --wk-danger-fg: #2A0A12;
+
+  --wk-wash:
+    radial-gradient(1200px 600px at 88% -8%, rgba(34,199,154,0.10), transparent 62%),
+    radial-gradient(900px 500px at 4% 108%,  rgba(94,160,240,0.07), transparent 60%);
+
+  --wk-grad-hero:  linear-gradient(135deg, #0E7C5B 0%, #0A5C45 55%, #073D2E 100%);
+  --wk-grad-mint:  linear-gradient(135deg, #17342A 0%, #10281F 100%);
+  --wk-grad-sky:   linear-gradient(135deg, #16233F 0%, #101B33 100%);
+  --wk-grad-lilac: linear-gradient(135deg, #241E3D 0%, #1B1730 100%);
+  --wk-grad-amber: linear-gradient(135deg, #33280F 0%, #261D0A 100%);
+
+  --wk-shadow-1: 0 1px 2px rgba(0,0,0,0.30);
+  --wk-shadow-2: 0 2px 6px rgba(0,0,0,0.32), 0 8px 20px rgba(0,0,0,0.24);
+  --wk-shadow-3: 0 10px 30px rgba(0,0,0,0.42);
+  --wk-shadow-brand: 0 6px 18px rgba(34,199,154,0.18);
+}
+
+/* =====================================================================
+   CHART PALETTE — every value below was produced by the validator, not by
+   taste. Do not "improve" these by eye; re-run the validator instead.
+
+     scripts/validate_palette.js "<hexes>" --mode light --surface "#FFFFFF"
+
+   LIGHT categorical: ALL CHECKS PASS. Worst adjacent CVD ΔE 24.2 (target ≥12).
+   DARK  categorical: ALL CHECKS PASS. Worst adjacent CVD ΔE 10.3 — the FLOOR
+                      band, which is legal ONLY with secondary encoding. That is
+                      why every chart ships a legend, direct labels and a table
+                      view. Do not remove them.
+
+   RELIEF RULE: series 3 (#EDA100, 2.17:1) and series 7 (#E87BA4, 2.69:1) fall
+   below 3:1 on white. They are legal because identity never rests on colour
+   alone here — legend + direct label + table view. Keep it that way.
+
+   Slot order is the CVD-safety mechanism, not decoration. Assign in fixed
+   order. NEVER cycle. A 9th series folds into "Other" or becomes a small
+   multiple.
+   ===================================================================== */
+:root {
+  --wk-series-1: #0F9E6E;   /* brand green — always the WeKongsi metric */
+  --wk-series-2: #2A78D6;   /* blue    */
+  --wk-series-3: #EDA100;   /* yellow  — relief rule */
+  --wk-series-4: #008300;   /* green   */
+  --wk-series-5: #4A3AA7;   /* violet  */
+  --wk-series-6: #E34948;   /* red     */
+  --wk-series-7: #E87BA4;   /* magenta — relief rule */
+  --wk-series-8: #EB6834;   /* orange  */
+
+  /* sequential — one hue, light→dark. Heatmaps, density. */
+  --wk-seq-1: #E9FAF3;
+  --wk-seq-2: #C9F3E4;
+  --wk-seq-3: #9AE8CE;
+  --wk-seq-4: #4ACBA5;
+  --wk-seq-5: #0F9E6E;
+  --wk-seq-6: #0B7C56;
+  --wk-seq-7: #08553C;
+
+  /* ordinal — discrete ordered marks (tiers, funnel stages).
+     Starts at #4ACBA5, the lightest step that still clears the 2:1 floor
+     against white. Do not start lighter. */
+  --wk-ord-1: #4ACBA5;
+  --wk-ord-2: #22B389;
+  --wk-ord-3: #0F9E6E;
+  --wk-ord-4: #0B7C56;
+  --wk-ord-5: #08553C;
+
+  /* diverging — two hues + a NEUTRAL GRAY midpoint. Never a hue at the middle. */
+  --wk-div-neg-2: #BE123C;
+  --wk-div-neg-1: #F0788F;
+  --wk-div-mid:   #E7E9F0;
+  --wk-div-pos-1: #4ACBA5;
+  --wk-div-pos-2: #0B7C56;
+
+  /* status — RESERVED. Never reused as "series 4". Always ships with a label. */
+  --wk-status-good:     #0B7C56;
+  --wk-status-warning:  #B45309;
+  --wk-status-serious:  #C2410C;
+  --wk-status-critical: #BE123C;
+
+  /* chart chrome — recessive by design */
+  --wk-grid:      #EDF1F6;
+  --wk-axis:      #DCE1EA;
+  --wk-axis-text: #8792A6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --wk-series-1: #199E70;
+    --wk-series-2: #3987E5;
+    --wk-series-3: #C98500;
+    --wk-series-4: #008300;
+    --wk-series-5: #9085E9;
+    --wk-series-6: #E66767;
+    --wk-series-7: #D55181;
+    --wk-series-8: #D95926;
+
+    --wk-seq-1: #0C2A22; --wk-seq-2: #0F3D30; --wk-seq-3: #12543F;
+    --wk-seq-4: #0F9E6E; --wk-seq-5: #22B389; --wk-seq-6: #4ACBA5;
+    --wk-seq-7: #9AE8CE;
+
+    --wk-ord-1: #12543F; --wk-ord-2: #0F9E6E; --wk-ord-3: #22B389;
+    --wk-ord-4: #4ACBA5; --wk-ord-5: #9AE8CE;
+
+    --wk-div-neg-2: #F07A7A; --wk-div-neg-1: #A83A54;
+    --wk-div-mid:   #2B3652;
+    --wk-div-pos-1: #17795A; --wk-div-pos-2: #22C79A;
+
+    --wk-status-good: #22C79A; --wk-status-warning: #E0A93A;
+    --wk-status-serious: #E8823F; --wk-status-critical: #F07A7A;
+
+    --wk-grid:      #212B47;
+    --wk-axis:      #2B3652;
+    --wk-axis-text: #7B8AA3;
+  }
+}
+:root[data-theme='dark'] {
+  --wk-series-1: #199E70; --wk-series-2: #3987E5; --wk-series-3: #C98500;
+  --wk-series-4: #008300; --wk-series-5: #9085E9; --wk-series-6: #E66767;
+  --wk-series-7: #D55181; --wk-series-8: #D95926;
+
+  --wk-seq-1: #0C2A22; --wk-seq-2: #0F3D30; --wk-seq-3: #12543F;
+  --wk-seq-4: #0F9E6E; --wk-seq-5: #22B389; --wk-seq-6: #4ACBA5;
+  --wk-seq-7: #9AE8CE;
+
+  --wk-ord-1: #12543F; --wk-ord-2: #0F9E6E; --wk-ord-3: #22B389;
+  --wk-ord-4: #4ACBA5; --wk-ord-5: #9AE8CE;
+
+  --wk-div-neg-2: #F07A7A; --wk-div-neg-1: #A83A54;
+  --wk-div-mid:   #2B3652;
+  --wk-div-pos-1: #17795A; --wk-div-pos-2: #22C79A;
+
+  --wk-status-good: #22C79A; --wk-status-warning: #E0A93A;
+  --wk-status-serious: #E8823F; --wk-status-critical: #F07A7A;
+
+  --wk-grid: #212B47; --wk-axis: #2B3652; --wk-axis-text: #7B8AA3;
+}
+
+/* =====================================================================
+   Utilities
+   ===================================================================== */
+
+/* Financial figures must not jitter as digits change. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+/* The gradient wash sits behind the whole content area. */
+.wk-wash { background-image: var(--wk-wash); }
+
+/* Text set in the brand gradient — headings only, never body copy. */
+.wk-grad-text {
+  background: linear-gradient(120deg, var(--wk-brand-600), var(--wk-teal-deep));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+::selection {
+  background: var(--wk-brand-200);
+  color: var(--wk-ink-900);
+}
+
+*:focus-visible {
+  outline: 2px solid var(--wk-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

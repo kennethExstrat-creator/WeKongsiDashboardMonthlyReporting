@@ -1,0 +1,152 @@
+@import "tailwindcss";
+@import "../styles/wekongsi-theme.css";
+
+/* Expose the tokens as Tailwind v4 utilities: bg-surface, text-ink, border-line,
+   bg-primary, text-series-1, rounded-card, shadow-soft, … */
+@theme inline {
+  --color-bg:           var(--wk-bg);
+  --color-surface:      var(--wk-surface);
+  --color-surface-alt:  var(--wk-surface-alt);
+  --color-surface-sunk: var(--wk-surface-sunk);
+  --color-line:         var(--wk-border);
+  --color-line-soft:    var(--wk-border-soft);
+  --color-ink:          var(--wk-text);
+  --color-muted:        var(--wk-text-muted);
+  --color-faint:        var(--wk-text-faint);
+
+  --color-primary:       var(--wk-primary);
+  --color-primary-hover: var(--wk-primary-hover);
+  --color-primary-fg:    var(--wk-primary-fg);
+  --color-accent:        var(--wk-accent);
+
+  --color-brand-50:  var(--wk-brand-50);
+  --color-brand-100: var(--wk-brand-100);
+  --color-brand-200: var(--wk-brand-200);
+  --color-brand-300: var(--wk-brand-300);
+  --color-brand-400: var(--wk-brand-400);
+  --color-brand-500: var(--wk-brand-500);
+  --color-brand-600: var(--wk-brand-600);
+  --color-brand-700: var(--wk-brand-700);
+  --color-brand-800: var(--wk-brand-800);
+
+  --color-ink-50:  var(--wk-ink-50);
+  --color-ink-100: var(--wk-ink-100);
+  --color-ink-200: var(--wk-ink-200);
+  --color-ink-300: var(--wk-ink-300);
+  --color-ink-400: var(--wk-ink-400);
+  --color-ink-500: var(--wk-ink-500);
+  --color-ink-700: var(--wk-ink-700);
+  --color-ink-800: var(--wk-ink-800);
+  --color-ink-900: var(--wk-ink-900);
+
+  --color-success:   var(--wk-success);
+  --color-warning:   var(--wk-warning);
+  --color-danger:    var(--wk-danger);
+  --color-info:      var(--wk-info);
+  --color-danger-bg: var(--wk-danger-bg);
+  --color-danger-fg: var(--wk-danger-fg);
+
+  --color-nav-active-bg: var(--wk-nav-active-bg);
+  --color-nav-active-fg: var(--wk-nav-active-fg);
+
+  --color-series-1: var(--wk-series-1);
+  --color-series-2: var(--wk-series-2);
+  --color-series-3: var(--wk-series-3);
+  --color-series-4: var(--wk-series-4);
+  --color-series-5: var(--wk-series-5);
+  --color-series-6: var(--wk-series-6);
+  --color-series-7: var(--wk-series-7);
+  --color-series-8: var(--wk-series-8);
+
+  --color-grid:      var(--wk-grid);
+  --color-axis:      var(--wk-axis);
+  --color-axis-text: var(--wk-axis-text);
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, monospace;
+
+  --radius-sm:   var(--wk-radius-sm);
+  --radius-md:   var(--wk-radius);
+  --radius-lg:   var(--wk-radius-lg);
+  --radius-xl:   var(--wk-radius-xl);
+  --radius-pill: var(--wk-radius-pill);
+
+  --shadow-soft:  var(--wk-shadow-1);
+  --shadow-card:  var(--wk-shadow-2);
+  --shadow-lift:  var(--wk-shadow-3);
+  --shadow-brand: var(--wk-shadow-brand);
+}
+
+html { scroll-behavior: smooth; }
+
+body {
+  background: var(--wk-bg);
+  color: var(--wk-text);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Report prose: the Overview page is a written report, so body copy needs a real
+   measure and rhythm — not dashboard-chrome typography.
+
+   The measure goes on the PARAGRAPHS, not on the container. Putting max-width on
+   .wk-prose itself caps everything inside it — including the charts — at 68ch, so
+   a 1400px-wide chart renders squeezed into the left half of the page. Text wants
+   a short line; a chart wants the whole column. They are different jobs. */
+.wk-prose {
+  color: var(--wk-text-muted);
+  font-size: 0.9375rem;
+  line-height: 1.7;
+}
+.wk-prose > p,
+.wk-prose > ul,
+.wk-prose > ol,
+.wk-prose > blockquote {
+  max-width: 68ch;   /* ~a comfortable reading line */
+}
+
+/* When a figures panel is FLOATED beside the prose, the float itself sets the
+   measure — the text can only run as far as the panel. Keeping the 68ch cap on
+   top of that constrains the line TWICE, so the text stops short of the panel
+   and leaves a dead channel of whitespace between them. Drop the cap and let the
+   float do the work; the panel width below is chosen so the resulting line lands
+   at ~72ch, still inside the comfortable range. */
+.wk-prose--aside > p {
+  max-width: none;
+}
+
+/* Justified body copy — the report reads like a printed document.
+   `hyphens: auto` is not optional here: justification works by stretching the
+   spaces between words, so without hyphenation a long word forced onto the next
+   line leaves gaping holes and vertical "rivers" of white running down the
+   paragraph. Hyphenation lets the line break inside a word instead, which keeps
+   the word-spacing even. (It needs lang="en" on <html>, which layout.tsx sets.) */
+.wk-prose > p {
+  text-align: justify;
+  text-justify: inter-word;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+  /* Don't let a single word be stretched across a whole line. */
+  hyphenate-limit-chars: 6 3 3;
+}
+
+.wk-prose strong {
+  color: var(--wk-text);
+  font-weight: 600;
+  /* A bolded figure like "RM1,110,195.97" must never be hyphenated apart. */
+  hyphens: none;
+  -webkit-hyphens: none;
+}
+
+.wk-prose p + p { margin-top: 0.85rem; }
+
+/* Gradient panel utilities */
+.wk-hero   { background: var(--wk-grad-hero); }
+.wk-brand  { background: var(--wk-grad-brand); }
+.wk-mint   { background: var(--wk-grad-mint); }
+.wk-sky    { background: var(--wk-grad-sky); }
+.wk-lilac  { background: var(--wk-grad-lilac); }
+.wk-amber  { background: var(--wk-grad-amber); }
