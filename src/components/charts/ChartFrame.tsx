@@ -2,6 +2,8 @@
 
 import { useId, useState, type ReactNode } from 'react'
 
+import { num, pct } from '@/lib/format'
+
 import { SERIES_VAR, resolveFormat, type Formatter, type Series } from './primitives'
 
 /**
@@ -18,12 +20,38 @@ import { SERIES_VAR, resolveFormat, type Formatter, type Series } from './primit
  *   3. <figure>/<figcaption> semantics, so a screen reader gets the title.
  */
 
+/**
+ * A change column in the table view: the movement from series `from` to series `to`.
+ *
+ * OPT-IN, and it has to be. Subtracting one series from another is only meaningful
+ * when both are the SAME measure at two points in time — the status mix at two
+ * snapshots. On a chart whose series are different measures, the difference between
+ * them is a number with no referent, so this stays off unless a caller asks for it.
+ *
+ * `header` must name the WINDOW the change spans. Across a hole in the snapshot
+ * calendar, a bare "Change" invites the reader to hear "per month" — and a movement
+ * between two non-adjacent snapshots is the one thing it is not. See the `movers`
+ * note in the overview page.
+ */
+export type ChangeSpec = {
+  /** Series key holding the EARLIER value — the base the percentage is taken against. */
+  from: string
+  /** Series key holding the LATER value. */
+  to: string
+  header: string
+}
+
 export type ChartFrameProps = {
   title: string
   subtitle?: string
   series: Series[]
   /** Right-hand slot: a period picker, a toggle, a "view all" link. */
   action?: ReactNode
+  /** Table view only. Off unless the series are the same measure at two times. */
+  change?: ChangeSpec
+  /** Header for the first (category) column. It is not always a period — the
+   *  status-mix chart's categories are statuses. */
+  categoryLabel?: string
   /** Formats values in the table view. A STRING spec, not a function — a
    *  function prop cannot cross the RSC boundary from a Server Component. */
   format?: Formatter
@@ -35,11 +63,22 @@ export type ChartFrameProps = {
   children: ReactNode
 }
 
+/**
+ * A change always carries its sign — a bare number in a change column cannot be
+ * read. The minus is U+2212, not a hyphen, so it lines up under the plus in a
+ * tabular-figures column.
+ */
+const sign = (n: number) => (n === 0 ? '' : n < 0 ? '−' : '+')
+const asDelta = (n: number) => `${sign(n)}${num(Math.abs(n))}`
+const asPct = (delta: number, base: number) => `${sign(delta)}${pct(Math.abs(delta / base))}`
+
 export function ChartFrame({
   title,
   subtitle,
   series,
   action,
+  change,
+  categoryLabel = 'Period',
   format = 'number',
   hidden,
   onToggle,
@@ -51,6 +90,28 @@ export function ChartFrame({
   const fmt = resolveFormat(format)
 
   const categories = series[0]?.data.map((d) => d.x) ?? []
+
+  // Resolved by KEY, never by position. The caller names which series is the
+  // earlier one; inferring it from the array order would silently invert every
+  // percentage the day someone reorders the series.
+  const from = change && series.find((s) => s.key === change.from)
+  const to = change && series.find((s) => s.key === change.to)
+  const showChange = Boolean(from && to)
+
+  /**
+   * Growth from a base of zero is not 0%, and it is not infinity — it is undefined.
+   * A status with no members in the earlier snapshot and 1,139 in the later one has
+   * no meaningful percentage, so it reports the count and says "new" rather than
+   * inventing a denominator.
+   */
+  function changeAt(i: number) {
+    const a = from?.data[i]?.y
+    const b = to?.data[i]?.y
+    if (a == null || b == null) return { delta: '—', percent: '—' }
+    if (a === 0 && b === 0) return { delta: '—', percent: '—' }
+    const d = b - a
+    return { delta: asDelta(d), percent: a === 0 ? 'new' : asPct(d, a) }
+  }
 
   return (
     <figure
@@ -82,7 +143,7 @@ export function ChartFrame({
           <table className="w-full text-xs">
             <thead className="sticky top-0 bg-surface-alt">
               <tr>
-                <th className="px-3 py-2 text-left font-semibold text-muted">Period</th>
+                <th className="px-3 py-2 text-left font-semibold text-muted">{categoryLabel}</th>
                 {series.map((s) => (
                   <th key={s.key} className="px-3 py-2 text-right font-semibold text-muted">
                     <span className="inline-flex items-center gap-1.5">
@@ -95,6 +156,14 @@ export function ChartFrame({
                     </span>
                   </th>
                 ))}
+                {showChange && (
+                  <th
+                    scope="col"
+                    className="whitespace-nowrap border-l border-line-soft px-3 py-2 text-right font-semibold text-muted"
+                  >
+                    {change!.header}
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -109,6 +178,20 @@ export function ChartFrame({
                       </td>
                     )
                   })}
+                  {showChange &&
+                    (() => {
+                      const { delta, percent } = changeAt(i)
+                      return (
+                        /* Deliberately NOT coloured green/red by sign. These rows are
+                           statuses: +137 is good news on Active and bad news on
+                           Terminated. A palette that calls every rise a gain would be
+                           asserting a judgement the number does not carry. */
+                        <td className="tnum whitespace-nowrap border-l border-line-soft px-3 py-1.5 text-right">
+                          <span className="font-medium text-ink">{percent}</span>
+                          <span className="ml-1.5 text-muted">{delta}</span>
+                        </td>
+                      )
+                    })()}
                 </tr>
               ))}
             </tbody>

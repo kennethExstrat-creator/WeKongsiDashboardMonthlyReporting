@@ -109,7 +109,7 @@
   --wk-grad-amber:  linear-gradient(135deg, #FEF4E4 0%, #FBE8C9 100%);
 
   /* ---- type ---- */
-  --wk-font: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --wk-font: var(--font-red-hat), ui-sans-serif, system-ui, sans-serif;
   --wk-font-mono: var(--font-jetbrains), ui-monospace, monospace;
 
   /* ---- radii: the portal is soft. Cards 16, pills fully round. ---- */

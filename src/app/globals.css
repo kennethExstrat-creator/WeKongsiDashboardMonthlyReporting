@@ -62,7 +62,7 @@
   --color-axis:      var(--wk-axis);
   --color-axis-text: var(--wk-axis-text);
 
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-red-hat), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains), ui-monospace, monospace;
 
   --radius-sm:   var(--wk-radius-sm);

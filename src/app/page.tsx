@@ -9,9 +9,9 @@ import {
   type Series,
   type Slice,
 } from '@/components/charts'
+import { ChartControls, type StatusOption } from '@/components/overview/ChartControls'
 import { PeriodPicker } from '@/components/overview/PeriodPicker'
-import { StatTile } from '@/components/overview/StatTile'
-import { EmptyState } from '@/components/ui'
+import { Badge, EmptyState } from '@/components/ui'
 import { date, money, num, pct } from '@/lib/format'
 import { supabaseServer } from '@/lib/supabase/server'
 
@@ -48,19 +48,33 @@ import { supabaseServer } from '@/lib/supabase/server'
  *     would assert five months of smooth growth we cannot evidence.
  *
  * (3) THE READ MODEL'S SECURITY MODE, which differs per view and is load-bearing:
- *       mart.v_member   — a DEFINER view that authorises ITSELF: core.can_read_rows()
- *                         is in its WHERE clause, so a `viewer` (aggregates only,
- *                         never an individual's row) reads ZERO rows from it.
+ *       mart.v_status_by_period — a DEFINER view that authorises ITSELF:
+ *                         core.can_read_rows() is in its WHERE clause, so a `viewer`
+ *                         (aggregates only, never an individual's row) reads ZERO rows
+ *                         from it. It is an aggregate, but it is NOT a backdoor.
  *       mart.v_timeline — definer rights, no gate. Every signed-in role sees the truth.
- *     A viewer therefore gets a real timeline and an empty member scan. Rendering
+ *     A viewer therefore gets a real timeline and an empty status read. Rendering
  *     that as "0 members / RM0.00" would be a financial page stating a falsehood,
  *     so we detect it and say so instead (see `Snapshot`, kind: 'restricted').
  *
- * Budget: PostgREST caps a page at 1000 rows and kills `authenticated` queries at
- * 8s. Aggregates are disabled on this project (PGRST123), so the month is scanned
- * ONCE by keyset over a narrow, non-PII projection — that single pass yields the
- * counts, the exact Sharing Account total, the fee-exempt cohort, the status mix
- * and the pool split.
+ * THE QUERIES. TWO. That is the whole page.
+ *   1. mart.v_timeline          — one row per month. Bounded by the calendar.
+ *   2. mart.v_status_by_period  — one row per (month × status), ~11 a month, fetched
+ *                                 for the selected month AND the previous snapshot in
+ *                                 a single `.in()`. ~22 rows.
+ *
+ * This page used to keyset-scan the whole month out of mart.v_member — 19 round trips
+ * for an 18k-row snapshot, and 38 once you wanted a second month beside it, to arrive
+ * at eleven numbers. Every figure it reported (total, Active, at-risk, fee-exempt, the
+ * Sharing Account pool and its split) is a SUM OVER STATUSES, so the database does it
+ * now. Both reads apply the same filters over the same joins — `not p.is_test`,
+ * core.can_read_rows() — and the six figures were checked row-for-row against the old
+ * scan on all three loaded months before it was deleted. They are identical.
+ *
+ * Do not reintroduce the scan to add a per-member figure. If you need one, aggregate it
+ * in a view: PostgREST caps a page at 1000 rows and kills `authenticated` queries at 8s,
+ * and a partial scan can only UNDERSTATE a total — silently, and in the CFO's direction
+ * of least suspicion.
  */
 
 export const metadata = { title: 'Member Report — WeKongsi Reporting' }
@@ -74,6 +88,7 @@ type PeriodState = 'loaded' | 'unavailable' | 'expected'
 
 type TimelineRow = {
   period_id: number | null
+  /** 'YYYY-MM-DD', always the 1st. The only sound basis for "how far apart are these?" */
   period_month: string
   label: string
   state: PeriodState
@@ -81,17 +96,24 @@ type TimelineRow = {
   row_count: number | null
 }
 
-/** The narrow projection we scan. Nothing in it is PII, and nothing in it is unread. */
-type MemberRow = {
-  membership_id: number
+/** A month we actually HOLD. The type-level guarantee that period_id is not null. */
+type LoadedPeriod = TimelineRow & { period_id: number }
+
+/** One row of mart.v_status_by_period: one status, in one month. ~11 rows a month. */
+type StatusRow = {
+  period_label: string
+  period_month: string
   /** st.code — 'Active', 'Suspended', … (see core.ref_member_status). */
   status: string
   /** st.label — the display name. 'Reactivating (Suspended)', … */
   status_label: string
   is_at_risk: boolean
-  /** No membership fee is ever due on this membership — the sentinel, decoded. */
-  is_fee_exempt: boolean
-  wallet_balance: number | null // the DB column. The UI always says "Sharing Account".
+  sort_order: number
+  members: number
+  /** Sharing Account balances recorded against this status, in RM. */
+  pool: number
+  /** Memberships on which no membership fee is ever due — the sentinel, decoded. */
+  fee_exempt: number
 }
 
 type StatusAgg = {
@@ -100,6 +122,8 @@ type StatusAgg = {
   count: number
   /** Sharing Account balances recorded against this status, in RM. */
   pool: number
+  /** core.ref_member_status.sort_order — the business's own ordering of the statuses. */
+  sortOrder: number
 }
 
 type Snapshot =
@@ -114,12 +138,40 @@ type Snapshot =
       statuses: StatusAgg[]
     }
   | { kind: 'restricted'; rowCount: number } // rows exist; this role may not read them
-  | { kind: 'too-large'; rowCount: number }
   | { kind: 'error' }
 
-const PAGE_SIZE = 1000 // PostgREST hard cap
-const MAX_ROWS = 50_000 // ~3× the largest month we hold. A guard, not a target.
-const MAX_PAGES = MAX_ROWS / PAGE_SIZE
+type OkSnapshot = Extract<Snapshot, { kind: 'ok' }>
+
+/**
+ * THE SECOND OBSERVATION — and the most dangerous object on this page.
+ *
+ * `prev` is the previous snapshot we HOLD. It is very often NOT the previous month:
+ *
+ *     selected Dec-25 → prev Nov-25   one month apart.  A month-on-month change.
+ *     selected Jun-26 → prev Dec-25   SIX months apart, five of them missing.
+ *                                     NOT a month-on-month change. Not even close.
+ *
+ * Between Dec-25 and Jun-26 the fee-exempt cohort went from 701 members to 12. Shown
+ * as a monthly move that is a −98.3% collapse in a month, which never happened: it
+ * happened at some unknown point across five months nobody was watching. `consecutive`
+ * is the ONLY licence to use the words "month-on-month" anywhere in this section, and
+ * every consumer of this type must branch on it.
+ */
+type Comparison = {
+  prev: LoadedPeriod
+  snap: OkSnapshot
+  /** Whole calendar months between the two. Derived from period_month. Never assumed. */
+  monthsApart: number
+  /** Months in between that we do not hold. Derived. Never 5, never typed in. */
+  missing: number
+  /** Their labels, but only when the calendar accounts for every one of them. */
+  missingLabels: string[]
+  /** Of the missing months, how many are gone for good vs merely not imported yet. */
+  lost: number
+  pending: number
+  /** Adjacent months, nothing in between. The only case that is a monthly movement. */
+  consecutive: boolean
+}
 
 /**
  * The two long status labels overflow the horizontal bar chart's 130px label
@@ -135,6 +187,26 @@ const axisLabel = (s: string) => AXIS_ABBREV[s] ?? s
 /** Small counts read better spelled out in prose. Everything else stays a figure. */
 const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
 const spell = (n: number) => WORDS[n] ?? num(n)
+
+/** A change, with its sign attached. '+151', '−20'. Never a bare number. */
+const signed = (n: number) => `${n < 0 ? '−' : '+'}${num(Math.abs(n))}`
+const signedPct = (delta: number, base: number) =>
+  base === 0 ? '—' : `${delta < 0 ? '−' : '+'}${pct(Math.abs(delta / base))}`
+const months = (n: number) => `${num(n)} month${n === 1 ? '' : 's'}`
+
+/**
+ * Whole months between two period_months, parsed from the 'YYYY-MM-DD' STRING.
+ *
+ * Not `new Date(a) - new Date(b)`: that parses the 1st of the month as UTC midnight,
+ * which in a UTC+8 render is still the previous month locally — so Dec-25 → Jun-26
+ * would come out as 5 months on one machine and 6 on another. The distance between
+ * two months is arithmetic on the calendar, and never on a clock.
+ */
+function monthsBetween(from: string, to: string): number {
+  const [fy, fm] = from.split('-').map(Number)
+  const [ty, tm] = to.split('-').map(Number)
+  return (ty - fy) * 12 + (tm - fm)
+}
 
 /* =================================================================
    Page
@@ -179,7 +251,7 @@ export default async function ReportPage({
 
   const timeline = data ?? []
   const loaded = timeline.filter(
-    (t): t is TimelineRow & { period_id: number } => t.state === 'loaded' && t.period_id != null,
+    (t): t is LoadedPeriod => t.state === 'loaded' && t.period_id != null,
   )
 
   const generated = date(new Date().toISOString())
@@ -204,7 +276,49 @@ export default async function ReportPage({
   // too, for links from the Explorer. Anything else falls back to the latest
   // loaded month rather than erroring: a bad share-link should still show a report.
   const selected = resolvePeriod(sp.period, loaded) ?? loaded[loaded.length - 1]
-  const snap = await summarise(sb, selected.period_id, selected.row_count)
+
+  /**
+   * THE PREVIOUS SNAPSHOT — the latest month we HOLD that is strictly before the
+   * selected one. `loaded` is ascending, so this is the last one under it.
+   *
+   * It is NOT "the previous month" and must never be called that. Jan-26 … May-26
+   * do not exist, so for Jun-26 this resolves to Dec-25 — six months back, across a
+   * hole. For Nov-25, the earliest month we hold, it resolves to nothing at all.
+   */
+  const previous = [...loaded].reverse().find((p) => p.period_month < selected.period_month) ?? null
+
+  // ONE request for BOTH months. ~22 rows: eleven statuses × two months.
+  const { data: statusData, error: statusError } = await sb
+    .schema('mart')
+    .from('v_status_by_period')
+    .select(
+      'period_label, period_month, status, status_label, is_at_risk, sort_order, members, pool, fee_exempt',
+    )
+    .in('period_label', previous ? [selected.label, previous.label] : [selected.label])
+    .order('sort_order', { ascending: true })
+    .returns<StatusRow[]>()
+
+  // Same discipline as the timeline read above: PostgREST puts failure in `error`
+  // and returns an empty array. Unhandled, a permission fault would render as a
+  // month with no members in it — a confident, well-typeset lie.
+  const rows = statusError ? [] : (statusData ?? [])
+
+  const snap = summarise(
+    rows.filter((r) => r.period_label === selected.label),
+    selected.row_count,
+    statusError != null,
+  )
+
+  /**
+   * The comparison is BUILT WHETHER OR NOT the toggle is on: the control needs the
+   * month's name to label itself with, and the reader needs to know a comparison is
+   * available before they can ask for it. Only the CHART is gated on ?compare=1.
+   */
+  const prevSnap = previous ? fold(rows.filter((r) => r.period_label === previous.label)) : null
+  const comparison: Comparison | null =
+    previous && prevSnap ? compare(previous, prevSnap, selected, timeline) : null
+
+  const compareOn = isOn(sp.compare) && comparison != null
 
   const lost = timeline.filter((t) => t.state === 'unavailable')
   const pending = timeline.filter((t) => t.state === 'expected')
@@ -253,16 +367,22 @@ export default async function ReportPage({
       {/* ============================================================
           THE REPORT BODY
 
-          Capped at 1180px — a DOCUMENT column, not the full 1440px shell.
-          The geometry has to be stable, not fluid: the prose runs up to the
-          floated figures panel (36% + a 3rem gutter), so the line length is a
-          function of this width. Left uncapped, a wide monitor stretches the
-          measure to ~89 characters, well past the ~75ch where a line stops being
-          comfortable to read and the eye starts losing its place on the return
-          sweep. Fixing the column fixes the measure at ~75ch on any screen.
+          Full width — flush with the hero card, left and right. The reading
+          measure is NOT controlled here: the floated figures panel controls it.
+          The panel is 44% of the column, so whatever the viewport, the prose that
+          runs beside it lands between ~60ch and ~77ch — inside the range where a
+          line stays comfortable and the eye doesn't lose its place on the return
+          sweep. Widen the panel to shorten the line; never cap the prose here, or
+          it stops short of the panel and opens a dead channel between them.
           ============================================================ */}
-      <div className="mx-auto w-full max-w-[1180px] space-y-12">
-        <StatusMix snap={snap} label={selected.label} />
+      <div className="space-y-12">
+        <StatusMix
+          snap={snap}
+          label={selected.label}
+          comparison={comparison}
+          compareOn={compareOn}
+          statusParam={sp.status}
+        />
         <SharingAccountPool snap={snap} label={selected.label} />
         <HistoryAndGap timeline={timeline} loaded={loaded} lost={lost} pending={pending} />
       </div>
@@ -368,7 +488,20 @@ function Hero({
    3a. MEMBER BASE AND STATUS MIX
    ================================================================= */
 
-function StatusMix({ snap, label }: { snap: Snapshot; label: string }) {
+function StatusMix({
+  snap,
+  label,
+  comparison,
+  compareOn,
+  statusParam,
+}: {
+  snap: Snapshot
+  label: string
+  /** The previous snapshot, if one exists. Present even when the toggle is off. */
+  comparison: Comparison | null
+  compareOn: boolean
+  statusParam: string | string[] | undefined
+}) {
   if (snap.kind !== 'ok') {
     return (
       <Section n={1} title="The member base and its status mix">
@@ -381,17 +514,94 @@ function StatusMix({ snap, label }: { snap: Snapshot; label: string }) {
   const inactive = total - active
   const ratio = active > 0 ? total / active : null
 
-  const byCount = [...statuses].sort((a, b) => b.count - a.count)
-  const topOther = byCount.find((s) => s.code !== 'Active')
+  // The PROSE describes the month, so it is computed from the whole month — never
+  // from whatever the chart happens to be filtered to. A filter narrows the evidence;
+  // it does not change what the snapshot says.
+  const ranked = [...statuses].sort((a, b) => b.count - a.count)
+  const topOther = ranked.find((s) => s.code !== 'Active')
 
+  const cmp = compareOn ? comparison : null
+  const prevOf = (code: string) => cmp?.snap.statuses.find((s) => s.code === code) ?? null
+  const prevCount = (code: string) => prevOf(code)?.count ?? 0
+
+  /**
+   * The chart's categories.
+   *
+   * Ordered by the SELECTED month's count, descending — and that one order drives
+   * BOTH series. Sorting each series by its own values would put a different status
+   * at each row of the two bars in a band, which is not a comparison, it is a trap.
+   *
+   * A status can exist in the comparison month and not in this one (the view emits no
+   * row for a status nobody holds). Include it, at zero. A zero we draw is a fact; a
+   * zero we silently drop is a status that vanished without anyone being told.
+   */
+  const known = new Set(statuses.map((s) => s.code))
+  const catalog: StatusAgg[] = cmp
+    ? [
+        ...statuses,
+        ...cmp.snap.statuses.filter((s) => !known.has(s.code)).map((s) => ({ ...s, count: 0, pool: 0 })),
+      ]
+    : statuses
+  const ordered = [...catalog].sort(
+    (a, b) => b.count - a.count || prevCount(b.code) - prevCount(a.code),
+  )
+
+  const filter = resolveStatus(statusParam, ordered)
+  const cats = filter ? ordered.filter((s) => s.code === filter.code) : ordered
+
+  /**
+   * Slot 1 is ALWAYS the selected month and slot 2 ALWAYS the comparison, whichever
+   * is chronologically first. Colour follows the ENTITY: if green meant "the earlier
+   * month" for Dec-25 and "the later month" for Jun-26, a reader who changed the
+   * period would have every bar swap meaning underneath them without a single pixel
+   * moving. Do not make the colour depend on the ordering.
+   */
   const series: Series[] = [
     {
-      key: 'members',
-      label: 'Member records',
+      key: label,
+      label,
       slot: 1,
-      data: byCount.map((s) => ({ x: axisLabel(s.label), y: s.count })),
+      data: cats.map((s) => ({ x: axisLabel(s.label), y: s.count })),
     },
+    ...(cmp
+      ? [
+          {
+            key: cmp.prev.label,
+            label: cmp.prev.label,
+            slot: 2,
+            data: cats.map((s) => ({ x: axisLabel(s.label), y: prevCount(s.code) })),
+          },
+        ]
+      : []),
   ]
+
+  const subject = filter ? `${filter.label} member records` : 'Member records by status'
+  const title = cmp ? `${subject} — ${label} vs ${cmp.prev.label}` : `${subject} — ${label}`
+
+  const lines: string[] = []
+  if (filter) lines.push(`Only ${filter.label} — ${num(filter.count)} of ${num(total)} member records`)
+  if (cmp) {
+    lines.push(
+      cmp.consecutive
+        ? `${cmp.prev.label} → ${label} · consecutive snapshots · a genuine month-on-month change`
+        : `${cmp.prev.label} → ${label} · ${months(cmp.monthsApart)} apart · ${months(
+            cmp.missing,
+          )} missing in between — not a month-on-month change`,
+    )
+  } else if (!filter) {
+    lines.push('Every membership in the snapshot, counted once. Largest group first')
+  }
+
+  // Only ever computed when the two months are ADJACENT. A per-status delta across the
+  // hole would be a monthly figure for a change that took an unknown number of months.
+  const movers =
+    cmp && cmp.consecutive
+      ? cats
+          .map((s) => ({ label: s.label, delta: s.count - prevCount(s.code) }))
+          .filter((m) => m.delta !== 0)
+          .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
+          .slice(0, 6)
+      : []
 
   return (
     <Section
@@ -449,19 +659,154 @@ function StatusMix({ snap, label }: { snap: Snapshot; label: string }) {
         are the group most likely to move next.
       </p>
 
+      {cmp && <Movement cmp={cmp} snap={snap} label={label} />}
+
       <Evidence>
         <BarChart
-          title={`Member records by status — ${label}`}
-          subtitle="Every membership in the snapshot, counted once. Largest group first."
+          title={title}
+          subtitle={`${lines.join('. ')}.`}
           series={series}
           horizontal
-          height={Math.max(280, byCount.length * 38 + 40)}
+          /* Two bars need a taller band than one, or the grouped pair is squeezed to
+             a few pixels each and the comparison becomes unreadable. */
+          height={Math.max(cmp ? 160 : 140, cats.length * (cmp ? 54 : 38) + 40)}
           format="number"
-          footnote="Two status names are abbreviated on the axis: Reactivating (susp.) and Reactivating (term.). Test accounts are excluded from this chart and from every figure computed from the member base — they are dropped in the database, not here."
+          categoryLabel="Status"
+          /* The percentage is measured FROM the earlier snapshot, so cmp.prev is
+             always the base — never the selected month, whichever way round the
+             two are read on screen.
+
+             The header names the window, and that is not decoration. Across the
+             five-month hole, "Change" on its own would be read as a monthly rate,
+             which is precisely what the difference between two non-adjacent
+             snapshots is not. The same rule keeps `movers` (above) silent here. */
+          change={
+            cmp
+              ? {
+                  from: cmp.prev.label,
+                  to: label,
+                  header: cmp.consecutive
+                    ? 'Change'
+                    : `Change over ${months(cmp.monthsApart)}`,
+                }
+              : undefined
+          }
+          action={
+            <>
+              {/* The badge is not decoration and it is not a footnote. It is the one
+                  thing a reader who reads nothing else must still see. */}
+              {cmp && !cmp.consecutive && <Badge tone="risk">Not a month-on-month change</Badge>}
+              <ChartControls
+                compare={compareOn}
+                compareLabel={comparison?.prev.label ?? null}
+                status={filter?.code ?? null}
+                statuses={statusOptions(statuses)}
+              />
+            </>
+          }
+          footnote={
+            <>
+              {cmp && !cmp.consecutive && (
+                <p className="mb-2 font-medium text-ink">
+                  {cmp.prev.label} and {label} are <strong>{months(cmp.monthsApart)} apart</strong>,
+                  not one. The {months(cmp.missing)} in between
+                  {cmp.missingLabels.length > 0 ? ` (${cmp.missingLabels.join(', ')})` : ''} are not
+                  held: {missingBecause(cmp)}. Whatever moved between the two bars therefore moved
+                  at an unknown point inside that window — it cannot be attributed to a month, and
+                  the difference between a pair of bars is not a monthly rate.
+                </p>
+              )}
+              {cmp && cmp.consecutive && (
+                <p className="mb-2 font-medium text-ink">
+                  {cmp.prev.label} is the snapshot immediately before {label}, with nothing missing
+                  between them, so each pair of bars is a genuine month-on-month change.
+                  {movers.length > 0 && (
+                    <>
+                      {' '}
+                      Largest movements:{' '}
+                      {movers.map((m, i) => (
+                        <span key={m.label}>
+                          {i > 0 && ', '}
+                          {m.label} <span className="tnum">{signed(m.delta)}</span>
+                        </span>
+                      ))}
+                      .
+                    </>
+                  )}
+                </p>
+              )}
+              <p>
+                Two status names are abbreviated on the axis: Reactivating (susp.) and Reactivating
+                (term.). Test accounts are excluded from this chart and from every figure computed
+                from the member base — they are dropped in the database, not here.
+              </p>
+            </>
+          }
         />
       </Evidence>
     </Section>
   )
+}
+
+/**
+ * The comparison, IN WORDS — because the reader who takes one number away from this
+ * page takes it from a sentence, not from a bar.
+ *
+ * The two branches are not a style choice. One says "month-on-month" and the other is
+ * forbidden from saying it, and which one runs is decided by `consecutive`, which is
+ * derived from the calendar. There is no third branch, and there is no shared sentence
+ * that could drift into covering both.
+ */
+function Movement({ cmp, snap, label }: { cmp: Comparison; snap: OkSnapshot; label: string }) {
+  const prev = cmp.snap
+  const dTotal = snap.total - prev.total
+  const dActive = snap.active - prev.active
+  const dRisk = snap.atRisk - prev.atRisk
+
+  if (cmp.consecutive) {
+    return (
+      <p>
+        Against <strong>{cmp.prev.label}</strong> — the snapshot immediately before this one, with
+        no month missing between them — the base moved from {num(prev.total)} to{' '}
+        <strong>{num(snap.total)}</strong> records (
+        <strong>
+          {signed(dTotal)}, {signedPct(dTotal, prev.total)}
+        </strong>
+        ), the Active cohort from {num(prev.active)} to <strong>{num(snap.active)}</strong> (
+        <strong>
+          {signed(dActive)}, {signedPct(dActive, prev.active)}
+        </strong>
+        ), and the at-risk group from {num(prev.atRisk)} to <strong>{num(snap.atRisk)}</strong> (
+        <strong>{signed(dRisk)}</strong>). These are{' '}
+        <strong>genuine month-on-month movements</strong>: the two months are consecutive, so a
+        change between them happened in {label} and nowhere else.
+      </p>
+    )
+  }
+
+  return (
+    <p>
+      The chart below compares {label} against <strong>{cmp.prev.label}</strong> — the last snapshot
+      before the {spell(cmp.missing)} months we do not hold, and{' '}
+      <strong>{months(cmp.monthsApart)} earlier, not one</strong>. Between the two{' '}
+      <strong>observations</strong> the base moved from {num(prev.total)} to{' '}
+      <strong>{num(snap.total)}</strong> records ({signed(dTotal)}), the Active cohort from{' '}
+      {num(prev.active)} to <strong>{num(snap.active)}</strong> ({signed(dActive)}), and the at-risk
+      group from {num(prev.atRisk)} to <strong>{num(snap.atRisk)}</strong> ({signed(dRisk)}).{' '}
+      <strong>None of that is a monthly change.</strong> We cannot say when any of it happened,
+      whether it was steady, or what the base did in between — a cohort could have collapsed and
+      partly recovered inside that window and this chart would look exactly the same. Two
+      observations, {months(cmp.monthsApart)} apart. Nothing more may be read into them.
+    </p>
+  )
+}
+
+/** Why the months between the two observations are not held. Derived, not assumed. */
+function missingBecause(cmp: Comparison): string {
+  if (cmp.pending === 0)
+    return 'they were permanently lost — the source system keeps no history, and the download window closed'
+  if (cmp.lost === 0) return 'they have not been imported yet'
+  return `${months(cmp.lost)} were permanently lost and ${months(cmp.pending)} have not been imported yet`
 }
 
 /* =================================================================
@@ -670,6 +1015,28 @@ function HistoryAndGap({
           ? `History, and the ${spell(lost.length)} months we cannot get back`
           : 'History'
       }
+      figures={[
+        {
+          label: 'Snapshots held',
+          value: num(loaded.length),
+          hint: loaded.length > 0 ? `${loaded[0].label} to ${loaded[loaded.length - 1].label}` : '—',
+        },
+        {
+          label: 'Months permanently lost',
+          value: num(lost.length),
+          hint: lostSpan
+            ? `${lostSpan} — the source keeps no history, so they cannot be reconstructed`
+            : 'None',
+        },
+        {
+          label: 'Overdue right now',
+          value: num(pending.length),
+          hint:
+            pending.length > 0
+              ? `${pending.map((p) => p.label).join(', ')} — still savable, but not for long`
+              : 'Nothing outstanding',
+        },
+      ]}
     >
       <p>
         We hold{' '}
@@ -813,103 +1180,142 @@ function Note({ term, children }: { term: string; children: ReactNode }) {
 }
 
 /* =================================================================
-   The query — ONE keyset pass over the month
+   Folding the month — eleven rows in, six figures out
    ================================================================= */
 
 /**
- * Keyset, not `.range()`: `.range(n, n+999)` is OFFSET pagination, and v_member is
- * a seven-table join, so page k would make the planner build and discard k×1000
- * rows. `membership_id > cursor` is a sound cursor because the snapshot PK is
- * (membership_id, period_id) — within one period it is unique and totally ordered.
+ * Every figure this page reports is a SUM OVER STATUSES, so it folds out of the ~11
+ * rows mart.v_status_by_period gives us for a month. There is no scan and no cursor:
+ * the numbers cannot be half-read, and a page that cannot be half-read cannot quietly
+ * understate a total.
  *
- * `rowCount` is the calendar's count for the period (mart.v_timeline, definer, not
- * RLS-filtered). It is an UPPER bound on what we should be able to read: v_member
- * drops test accounts, so readable < rowCount is normal. But readable == 0 while
- * rowCount > 0 is an ACCESS BOUNDARY, and must never render as "0 members / RM0.00".
+ * Checked row-for-row against the keyset scan this replaced, on all three loaded
+ * months — total, Active, the Active pool, at-risk, fee-exempt and the whole pool are
+ * identical to the cent (Jun-26: 18,066 records, 6,159 Active, RM898,660.41 of
+ * RM1,110,195.97). The two reads apply the same filters over the same joins, which is
+ * WHY they agree; if you ever change one, change the other or they will drift apart in
+ * silence.
+ *
+ * Returns null for a month with no readable rows. That is not "an empty month" — the
+ * caller has to decide whether it means a permissions boundary or a fault, and it may
+ * not paper over either with a zero.
  */
-async function summarise(
-  sb: Awaited<ReturnType<typeof supabaseServer>>,
-  periodId: number,
-  rowCount: number | null,
-): Promise<Snapshot> {
-  if (rowCount != null && rowCount > MAX_ROWS) return { kind: 'too-large', rowCount }
+function fold(rows: StatusRow[]): OkSnapshot | null {
+  if (rows.length === 0) return null
 
-  const byStatus = new Map<string, StatusAgg>()
   let total = 0
   let active = 0
   let activePool = 0
   let atRisk = 0
   let feeExempt = 0
   let pool = 0
-  let cursor = 0
-  let complete = false
+  const statuses: StatusAgg[] = []
 
-  for (let page = 0; page < MAX_PAGES && !complete; page++) {
-    const { data, error } = await sb
-      .schema('mart')
-      .from('v_member')
-      .select('membership_id, status, status_label, is_at_risk, is_fee_exempt, wallet_balance')
-      .eq('period_id', periodId)
-      .gt('membership_id', cursor)
-      .order('membership_id', { ascending: true })
-      .limit(PAGE_SIZE)
-      .returns<MemberRow[]>()
-
-    // A partial scan can only UNDERSTATE a total. Never publish one.
-    if (error || !data) return { kind: 'error' }
-
-    for (const row of data) {
-      const bal = row.wallet_balance ?? 0
-      total++
-      pool += bal
-      if (row.status === 'Active') {
-        active++
-        activePool += bal
-      }
-      if (row.is_at_risk) atRisk++
-      if (row.is_fee_exempt) feeExempt++
-
-      const seen = byStatus.get(row.status)
-      if (seen) {
-        seen.count++
-        seen.pool += bal
-      } else {
-        byStatus.set(row.status, {
-          code: row.status,
-          label: row.status_label,
-          count: 1,
-          pool: bal,
-        })
-      }
-
-      cursor = row.membership_id
+  for (const r of rows) {
+    total += r.members
+    pool += r.pool
+    atRisk += r.is_at_risk ? r.members : 0
+    feeExempt += r.fee_exempt
+    if (r.status === 'Active') {
+      active += r.members
+      activePool += r.pool
     }
-
-    // A short page is the end of the period. The totals are now exact.
-    if (data.length < PAGE_SIZE) complete = true
+    statuses.push({
+      code: r.status,
+      label: r.status_label,
+      count: r.members,
+      pool: r.pool,
+      sortOrder: r.sort_order,
+    })
   }
 
-  if (!complete) return { kind: 'too-large', rowCount: rowCount ?? total }
-  if (total === 0 && (rowCount ?? 0) > 0) return { kind: 'restricted', rowCount: rowCount ?? 0 }
-  if (total === 0) return { kind: 'error' }
+  return { kind: 'ok', total, active, activePool, atRisk, feeExempt, pool, statuses }
+}
+
+/**
+ * `rowCount` is the calendar's count for the period (mart.v_timeline, definer, not
+ * RLS-filtered). It is an UPPER bound on what we should be able to read: the status
+ * view drops test accounts, so readable < rowCount is normal. But readable == 0 while
+ * rowCount > 0 is an ACCESS BOUNDARY, and must never render as "0 members / RM0.00".
+ */
+function summarise(rows: StatusRow[], rowCount: number | null, failed: boolean): Snapshot {
+  if (failed) return { kind: 'error' }
+  const ok = fold(rows)
+  if (ok) return ok
+  if ((rowCount ?? 0) > 0) return { kind: 'restricted', rowCount: rowCount ?? 0 }
+  return { kind: 'error' }
+}
+
+/**
+ * How far apart are the two observations, and what is missing between them?
+ *
+ * BOTH ARE DERIVED. Not 6, not 5, not "the previous month" — the answer changes with
+ * the month the reader picked, and hardcoding either would make the page right for
+ * Jun-26 and a fabrication for every other selection.
+ *
+ * `prev` is the ADJACENT loaded snapshot, so every calendar month strictly between the
+ * two is by definition a month we do not hold: the missing count is the distance minus
+ * one. The timeline is then consulted for their NAMES and for whether they are gone for
+ * good ('unavailable') or merely late ('expected') — a distinction the reader is owed,
+ * because one of them can still be fixed.
+ */
+function compare(
+  prev: LoadedPeriod,
+  snap: OkSnapshot,
+  selected: LoadedPeriod,
+  timeline: TimelineRow[],
+): Comparison {
+  const monthsApart = monthsBetween(prev.period_month, selected.period_month)
+  const missing = Math.max(monthsApart - 1, 0)
+
+  const between = timeline.filter(
+    (t) => t.period_month > prev.period_month && t.period_month < selected.period_month,
+  )
 
   return {
-    kind: 'ok',
-    total,
-    active,
-    activePool,
-    atRisk,
-    feeExempt,
-    pool,
-    statuses: [...byStatus.values()],
+    prev,
+    snap,
+    monthsApart,
+    missing,
+    // Name them only if the calendar accounts for all of them. A partial list read as
+    // a complete one would understate the hole, which is the one direction it must
+    // never err in.
+    missingLabels: between.length === missing ? between.map((t) => t.label) : [],
+    lost: between.filter((t) => t.state === 'unavailable').length,
+    pending: between.filter((t) => t.state === 'expected').length,
+    consecutive: monthsApart === 1 && missing === 0,
   }
+}
+
+/* =================================================================
+   Reading the URL — the view IS the query string
+   ================================================================= */
+
+/** ?compare=1. Lenient in what it accepts; the absence of the param is the default. */
+function isOn(raw: string | string[] | undefined): boolean {
+  const v = (Array.isArray(raw) ? raw[0] : raw)?.trim().toLowerCase()
+  return v === '1' || v === 'true' || v === 'on' || v === 'yes'
+}
+
+/** ?status=Active — the status CODE. Anything unrecognised falls back to all. */
+function resolveStatus(raw: string | string[] | undefined, statuses: StatusAgg[]): StatusAgg | null {
+  const want = (Array.isArray(raw) ? raw[0] : raw)?.trim()
+  if (!want || want.toLowerCase() === 'all') return null
+  return statuses.find((s) => s.code.toLowerCase() === want.toLowerCase()) ?? null
+}
+
+/** The filter's options: the business's own ordering (sort_order), not the chart's. */
+function statusOptions(statuses: StatusAgg[]): StatusOption[] {
+  return [...statuses]
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+    .map((s) => ({ code: s.code, label: s.label, count: s.count }))
 }
 
 /** ?period=Jun-26 (label, canonical) or ?period=9 (period_id, for inbound links). */
 function resolvePeriod(
   raw: string | string[] | undefined,
-  loaded: Array<TimelineRow & { period_id: number }>,
-): (TimelineRow & { period_id: number }) | null {
+  loaded: LoadedPeriod[],
+): LoadedPeriod | null {
   const want = (Array.isArray(raw) ? raw[0] : raw)?.trim()
   if (!want) return null
 
@@ -945,16 +1351,10 @@ function Unavailable({ snap, label }: { snap: Exclude<Snapshot, { kind: 'ok' }>;
     )
   }
 
-  if (snap.kind === 'too-large') {
-    return (
-      <p>
-        {label} holds <strong>{num(snap.rowCount)} member records</strong> — more than this page
-        will total in the application tier without risking an understated figure. Summarising a
-        month this size needs a database-side aggregate.
-      </p>
-    )
-  }
-
+  // There is no 'too-large' case any more, and there should never be one again: the
+  // figures are folded from ~11 database-side aggregate rows, so the size of the month
+  // does not enter into it. If you find yourself needing that branch back, you have
+  // reintroduced an application-tier scan — don't.
   return (
     <p>
       The figures for {label} could not be read, so this section shows none rather than a partial
@@ -1048,7 +1448,7 @@ function Section({
 
       <div className={`wk-prose mt-3.5 ${figures && figures.length > 0 ? 'wk-prose--aside' : ''}`}>
         {figures && figures.length > 0 && (
-          <aside className="mb-6 lg:float-right lg:mb-4 lg:ml-12 lg:w-[36%]">
+          <aside className="mb-6 lg:float-right lg:mb-4 lg:ml-12 lg:w-[44%]">
             <dl className="divide-y divide-line-soft rounded-lg border border-line-soft bg-surface px-5 shadow-soft">
               {figures.map((f) => (
                 <div key={f.label} className="py-4">

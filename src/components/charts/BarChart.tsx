@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 
-import { ChartFrame, Tooltip } from './ChartFrame'
+import { ChartFrame, Tooltip, type ChangeSpec } from './ChartFrame'
 import {
   MARK,
   SERIES_VAR,
@@ -23,6 +23,9 @@ type Props = {
   format?: Formatter
   action?: React.ReactNode
   footnote?: React.ReactNode
+  /** Table view only: adds a change column from one series to the other. */
+  change?: ChangeSpec
+  categoryLabel?: string
   /** Stack the series instead of grouping them. Use for parts-of-a-whole
    *  over time; grouped for comparing independent magnitudes. */
   stacked?: boolean
@@ -39,6 +42,8 @@ export function BarChart({
   format = 'number',
   action,
   footnote,
+  change,
+  categoryLabel,
   stacked = false,
   horizontal = false,
 }: Props) {
@@ -96,6 +101,8 @@ export function BarChart({
       action={action}
       format={format}
       footnote={footnote}
+      change={change}
+      categoryLabel={categoryLabel}
     >
       <div ref={wrapRef} className="relative w-full">
         <svg

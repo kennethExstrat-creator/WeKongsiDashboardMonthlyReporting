@@ -1,12 +1,12 @@
 import type { Metadata } from 'next'
-import { Inter, JetBrains_Mono } from 'next/font/google'
+import { Red_Hat_Display, JetBrains_Mono } from 'next/font/google'
 
 import './globals.css'
 import { OverdueBanner } from '@/components/OverdueBanner'
 import { Sidebar, type SidebarUser } from '@/components/Sidebar'
 import { supabaseServer } from '@/lib/supabase/server'
 
-const inter = Inter({ variable: '--font-inter', subsets: ['latin'] })
+const redHat = Red_Hat_Display({ variable: '--font-red-hat', subsets: ['latin'] })
 const jetbrains = JetBrains_Mono({ variable: '--font-jetbrains', subsets: ['latin'] })
 
 export const metadata: Metadata = {
@@ -62,7 +62,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const user = await currentUser()
 
   return (
-    <html lang="en" className={`${inter.variable} ${jetbrains.variable} h-full`}>
+    <html lang="en" className={`${redHat.variable} ${jetbrains.variable} h-full`}>
       <body className="min-h-full bg-bg text-ink">
         {user ? (
           <div className="flex min-h-svh">
